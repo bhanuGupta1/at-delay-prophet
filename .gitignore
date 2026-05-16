@@ -16,6 +16,12 @@ debug_api.py
 debug_trip.py
 build_brief.py
 
+# Large model binaries (HF doesn't accept these via regular git push)
+models/*.pt
+models/*.npy
+models/*.png
+models/*.parquet
+
 # OS
 .DS_Store
 Thumbs.db
