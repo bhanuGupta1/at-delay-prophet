@@ -148,3 +148,78 @@ def compute_delay(route_id: str, dt: datetime, weather: dict, stop_seq: int) -> 
 
     # Occasional severe delay (incident, broken down bus)
     if random.random() < 0.02:
+        delay = random.randint(300, 900)  # 5-15 min delay event
+
+    return delay
+
+
+# ── Main simulation ────────────────────────────────────────────────────────────
+
+def simulate(days: int = 21, db_path: str = "data/at_delays.db"):
+    os.environ["DB_PATH"] = db_path
+    engine = init_db()
+    session = get_session(engine)
+
+    start_dt = datetime.utcnow() - timedelta(days=days)
+    logger.info(f"Simulating {days} days of AT delay data from {start_dt.strftime('%Y-%m-%d')}")
+
+    # Pre-generate weather for all hours in the period
+    all_hours = [start_dt + timedelta(hours=h) for h in range(days * 24)]
+    weather = simulate_weather(all_hours)
+    logger.info(f"Generated weather for {len(weather)} hours")
+
+    trip_updates_total = 0
+    vehicle_positions_total = 0
+    alert_rows = []
+
+    # Simulate one "poll" every 5 minutes (288 polls/day) for speed
+    poll_interval = timedelta(minutes=5)
+    current_dt = start_dt
+    poll_count = 0
+
+    # Generate service alerts (roughly 1 per day)
+    effects = ["SIGNIFICANT_DELAYS", "DETOUR", "MODIFIED_SERVICE", "NO_SERVICE"]
+    for day_offset in range(days):
+        if random.random() < 0.7:   # 70% chance of at least one alert per day
+            alert_dt = start_dt + timedelta(days=day_offset, hours=random.randint(7, 18))
+            route = random.choice(list(ROUTES.keys()))
+            effect = random.choice(effects)
+            alert_rows.append(ServiceAlert(
+                collected_at     = alert_dt,
+                alert_id         = f"alert_{day_offset}_{route}",
+                route_id         = route,
+                stop_id          = None,
+                effect           = effect,
+                cause            = "UNKNOWN_CAUSE",
+                header_text      = f"Route {route}: {effect.replace('_', ' ').title()}",
+                description_text = f"Delays expected on Route {route} due to traffic.",
+                active_start     = alert_dt,
+                active_end       = alert_dt + timedelta(hours=random.randint(1, 4)),
+            ))
+
+    session.add_all(alert_rows)
+
+    trip_rows_batch = []
+    vp_rows_batch   = []
+
+    while current_dt < datetime.utcnow():
+        poll_count += 1
+
+        for route_id, route_info in ROUTES.items():
+            # How many trips are running at this time?
+            hour = current_dt.hour
+            if 6 <= hour <= 22:
+                n_trips = random.randint(2, 6)
+            elif 5 <= hour <= 6 or 22 <= hour <= 23:
+                n_trips = random.randint(1, 3)
+            else:
+                n_trips = 0
+
+            for trip_num in range(n_trips):
+                trip_id = f"trip_{route_id}_{current_dt.strftime('%Y%m%d')}_{trip_num:02d}"
+                vehicle_id = f"vehicle_{route_id}_{trip_num:02d}"
+
+                # Track cumulative delay along the trip
+                cumulative_delay = 0
+
+                for seq, stop_id in enumerate(route_info["stops"]):
