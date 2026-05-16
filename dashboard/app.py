@@ -165,3 +165,87 @@ def run_predictions(route_ids, hour, day_of_week, temperature, precipitation, wi
                 shap_vals  = None
 
             stop_rows.append({
+                "route_id":    rid,
+                "stop_id":     stop_id,
+                "stop_seq":    seq,
+                "lat":         lat,
+                "lon":         lon,
+                "delay_sec":   pred_delay,
+                "delay_min":   pred_delay / 60,
+                "color":       delay_color(pred_delay),
+                "label":       fmt_delay(pred_delay),
+                "rolling_15m": rolling_15m,
+                "rolling_1h":  rolling_1h,
+                "lag_1":       lag_1,
+                "shap_vals":   shap_vals,
+            })
+
+    return pd.DataFrame(stop_rows)
+
+
+# ── Sidebar ────────────────────────────────────────────────────────────────────
+
+with st.sidebar:
+    st.image("https://www.at.govt.nz/assets/Images/AT-logo.svg",
+             width=120, caption="Auckland Transport")
+    st.title("AT Delay Prophet")
+    st.caption("Real-time bus delay prediction · XGBoost + SHAP")
+    st.divider()
+
+    st.subheader("Routes")
+    selected_routes = st.multiselect(
+        "Select routes to display",
+        options=list(ROUTES.keys()),
+        default=["70", "NX1", "25B"],
+        format_func=lambda r: ROUTES[r]["name"],
+    )
+
+    st.subheader("Time")
+    now = datetime.now()
+    sim_hour = st.slider("Hour of day", 0, 23, now.hour)
+    sim_day  = st.selectbox("Day", ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"],
+                            index=now.weekday())
+    day_map  = {"Mon": 0, "Tue": 1, "Wed": 2, "Thu": 3, "Fri": 4, "Sat": 5, "Sun": 6}
+
+    st.subheader("Weather")
+    temperature   = st.slider("Temperature (°C)", -5, 40, 16)
+    precipitation = st.slider("Precipitation (mm)", 0.0, 40.0, 0.0, step=0.5)
+    wind_speed    = st.slider("Wind speed (km/h)", 0, 100, 15)
+
+    st.divider()
+    refresh = st.button("🔄 Refresh predictions", use_container_width=True)
+
+    eval_metrics = load_eval_metrics()
+    if eval_metrics:
+        st.subheader("Model performance")
+        col1, col2 = st.columns(2)
+        col1.metric("MAE",  f"{eval_metrics['MAE_seconds']:.0f}s")
+        col2.metric("RMSE", f"{eval_metrics['RMSE_seconds']:.0f}s")
+        st.metric("R²", f"{eval_metrics['R2']:.3f}")
+    else:
+        st.info("Train the model first:\n`python model.py`")
+
+
+# ── Main layout ────────────────────────────────────────────────────────────────
+
+st.markdown("""
+<style>
+    .metric-card {
+        background: #1e293b; border-radius: 12px; padding: 16px 20px;
+        border-left: 4px solid #3b82f6;
+    }
+    .delay-badge-green  { color: #22c55e; font-weight: 700; }
+    .delay-badge-yellow { color: #facc15; font-weight: 700; }
+    .delay-badge-red    { color: #ef4444; font-weight: 700; }
+</style>
+""", unsafe_allow_html=True)
+
+st.title("🚌 AT Delay Prophet")
+st.caption(
+    f"Predicting bus arrival delays across Auckland · "
+    f"Simulated: {sim_day} {sim_hour:02d}:00 · "
+    f"{'🌧️ Raining' if precipitation > 1 else '☀️ Fine'}"
+)
+
+if not selected_routes:
+    st.warning("Select at least one route in the sidebar.")
