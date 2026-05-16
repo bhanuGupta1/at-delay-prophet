@@ -212,3 +212,74 @@ def collect_once(session) -> dict:
         counts["trip_updates"] = 0
 
     # Vehicle Positions
+    try:
+        entities = _fetch_feed(FEEDS["vehicle_positions"])
+        rows = parse_vehicle_positions(entities, collected_at)
+        session.add_all(rows)
+        counts["vehicle_positions"] = len(rows)
+    except Exception as e:
+        logger.warning(f"Vehicle positions feed failed: {e}")
+        counts["vehicle_positions"] = 0
+
+    # Service Alerts
+    try:
+        entities = _fetch_feed(FEEDS["service_alerts"])
+        rows = parse_service_alerts(entities, collected_at)
+        session.add_all(rows)
+        counts["service_alerts"] = len(rows)
+    except Exception as e:
+        logger.warning(f"Service alerts feed failed: {e}")
+        counts["service_alerts"] = 0
+
+    session.commit()
+    return counts
+
+
+def run(interval: int = 30, run_once: bool = False):
+    engine = init_db()
+    session = get_session(engine)
+
+    logger.info(f"AT Delay Prophet pipeline starting (interval={interval}s)")
+    logger.info("Press Ctrl+C to stop.")
+
+    polls = 0
+    try:
+        while True:
+            try:
+                counts = collect_once(session)
+                polls += 1
+                logger.info(
+                    f"Poll #{polls} @ {datetime.utcnow().strftime('%H:%M:%S')} UTC — "
+                    f"TripUpdates: {counts['trip_updates']} rows, "
+                    f"Vehicles: {counts['vehicle_positions']} rows, "
+                    f"Alerts: {counts['service_alerts']} rows"
+                )
+            except EnvironmentError as e:
+                logger.error(str(e))
+                break
+            except Exception as e:
+                logger.error(f"Unexpected error during poll: {e}")
+
+            if run_once:
+                logger.info("--once flag set. Exiting after single poll.")
+                break
+
+            time.sleep(interval)
+
+    except KeyboardInterrupt:
+        logger.info(f"\nStopped after {polls} polls. Data saved to {os.getenv('DB_PATH', 'data/at_delays.db')}")
+    finally:
+        session.close()
+
+
+# ── Entry point ───────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="AT Delay Prophet — GTFS-RT data collector")
+    parser.add_argument("--interval", type=int, default=30,
+                        help="Polling interval in seconds (default: 30)")
+    parser.add_argument("--once", action="store_true",
+                        help="Run a single poll then exit (for testing)")
+    args = parser.parse_args()
+
+    run(interval=args.interval, run_once=args.once)
