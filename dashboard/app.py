@@ -249,3 +249,86 @@ st.caption(
 
 if not selected_routes:
     st.warning("Select at least one route in the sidebar.")
+    st.stop()
+
+# ── Run predictions ────────────────────────────────────────────────────────────
+
+with st.spinner("Running predictions..."):
+    pred_df = run_predictions(
+        selected_routes, sim_hour, day_map[sim_day],
+        temperature, precipitation, wind_speed
+    )
+
+# ── Summary metrics ────────────────────────────────────────────────────────────
+
+cols = st.columns(len(selected_routes) + 1)
+for i, rid in enumerate(selected_routes):
+    route_preds = pred_df[pred_df["route_id"] == rid]
+    avg_delay = route_preds["delay_sec"].mean()
+    max_delay = route_preds["delay_sec"].max()
+    cols[i].metric(
+        label    = ROUTES[rid]["name"].split("—")[0].strip(),
+        value    = fmt_delay(avg_delay),
+        delta    = f"max {fmt_delay(max_delay)}",
+        delta_color="inverse"
+    )
+
+network_avg = pred_df["delay_sec"].mean()
+cols[-1].metric("Network average", fmt_delay(network_avg))
+
+st.divider()
+
+# ── Map ────────────────────────────────────────────────────────────────────────
+
+map_col, chart_col = st.columns([3, 2])
+
+with map_col:
+    st.subheader("Live delay map")
+
+    # Scatter layer: stops coloured by delay
+    # Convert color lists to plain Python lists for PyDeck serialisation
+    map_df = pred_df.copy()
+    map_df["color"] = map_df["color"].apply(lambda c: list(c) if not isinstance(c, list) else c)
+    map_df["lon"] = map_df["lon"].astype(float)
+    map_df["lat"] = map_df["lat"].astype(float)
+
+    scatter_layer = pdk.Layer(
+        "ScatterplotLayer",
+        data=map_df[["lon", "lat", "color", "route_id", "stop_id", "label", "stop_seq"]].to_dict("records"),
+        get_position=["lon", "lat"],
+        get_fill_color="color",
+        get_radius=200,
+        pickable=True,
+        auto_highlight=True,
+    )
+
+    # Path layer: draw route lines
+    path_data = []
+    for rid in selected_routes:
+        route = ROUTES[rid]
+        path_data.append({
+            "route": rid,
+            "path": [[lon, lat] for lat, lon in zip(route["lats"], route["lons"])],
+            "color": [59, 130, 246, 120],
+        })
+
+    path_layer = pdk.Layer(
+        "PathLayer",
+        data=path_data,
+        get_path="path",
+        get_color=[59, 130, 246, 120],
+        get_width=80,
+        pickable=False,
+    )
+
+    deck = pdk.Deck(
+        layers=[path_layer, scatter_layer],
+        initial_view_state=pdk.ViewState(
+            latitude=-36.865,
+            longitude=174.770,
+            zoom=11,
+            pitch=30,
+        ),
+        tooltip={
+            "text": "Route {route_id}\nStop {stop_id}\nPredicted: {label}"
+        },
