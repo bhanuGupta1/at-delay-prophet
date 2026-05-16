@@ -152,3 +152,81 @@ def train(db_path: str = "data/at_delays.db") -> dict:
         reg_lambda        = 1.5,
         random_state      = 42,
         n_jobs            = -1,
+        early_stopping_rounds = 20,
+        eval_metric       = "rmse",
+    )
+
+    model.fit(
+        X_train, y_train,
+        eval_set=[(X_test, y_test)],
+        verbose=50,
+    )
+
+    # ── Evaluation ──
+    y_pred = model.predict(X_test)
+    mae  = mean_absolute_error(y_test, y_pred)
+    rmse = np.sqrt(mean_squared_error(y_test, y_pred))
+    r2   = r2_score(y_test, y_pred)
+
+    eval_results = {"MAE_seconds": round(mae, 1), "RMSE_seconds": round(rmse, 1), "R2": round(r2, 3)}
+    logger.success(
+        f"\n── Evaluation ─────────────────────\n"
+        f"  MAE:  {mae:.1f}s ({mae/60:.1f} min)\n"
+        f"  RMSE: {rmse:.1f}s ({rmse/60:.1f} min)\n"
+        f"  R²:   {r2:.3f}\n"
+        f"───────────────────────────────────"
+    )
+
+    # ── Save model ──
+    model.save_model(MODEL_PATH)
+    with open(COLS_PATH, "w") as f:
+        json.dump(FEATURE_COLS, f)
+    with open(EVAL_PATH, "w") as f:
+        json.dump(eval_results, f)
+    logger.info(f"Model saved to {MODEL_PATH}")
+
+    # ── SHAP explainability ──
+    logger.info("Computing SHAP values (this takes ~30 seconds)...")
+    sample = X_test.sample(min(2000, len(X_test)), random_state=42)
+    explainer = shap.TreeExplainer(model)
+    shap_values = explainer.shap_values(sample)
+
+    # Readable feature names for the plot
+    readable_names = {
+        "hour_of_day":       "Hour of Day",
+        "day_of_week":       "Day of Week",
+        "is_weekend":        "Weekend",
+        "is_peak_am":        "AM Peak (7–9am)",
+        "is_peak_pm":        "PM Peak (4–6pm)",
+        "month":             "Month",
+        "stop_sequence":     "Stop Sequence",
+        "route_id_encoded":  "Route",
+        "rolling_delay_15m": "Rolling Delay (15min)",
+        "rolling_delay_1h":  "Rolling Delay (1hr)",
+        "lag_1_delay":       "Previous Poll Delay",
+        "temperature_2m":    "Temperature (°C)",
+        "precipitation":     "Precipitation",
+        "wind_speed_10m":    "Wind Speed",
+        "rain":              "Rain",
+    }
+    sample_renamed = sample.rename(columns=readable_names)
+
+    plt.figure(figsize=(10, 6))
+    shap.summary_plot(shap_values, sample_renamed, show=False, max_display=12)
+    plt.title("AT Delay Prophet — Feature Importance (SHAP)", fontsize=13, pad=12)
+    plt.tight_layout()
+    plt.savefig(SHAP_PATH, dpi=150, bbox_inches="tight")
+    plt.close()
+    logger.info(f"SHAP summary plot saved to {SHAP_PATH}")
+
+    # Save SHAP explainer + sample for the dashboard
+    np.save(os.path.join(MODEL_DIR, "shap_values_sample.npy"), shap_values)
+    sample.to_parquet(os.path.join(MODEL_DIR, "shap_sample.parquet"), index=False)
+
+    return eval_results
+
+
+# ── Inference ──────────────────────────────────────────────────────────────────
+
+_model_cache    = None
+_explainer_cache = None
