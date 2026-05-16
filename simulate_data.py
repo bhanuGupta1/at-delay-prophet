@@ -223,3 +223,78 @@ def simulate(days: int = 21, db_path: str = "data/at_delays.db"):
                 cumulative_delay = 0
 
                 for seq, stop_id in enumerate(route_info["stops"]):
+                    delay = compute_delay(route_id, current_dt, weather, seq)
+                    cumulative_delay = max(-120, min(cumulative_delay + delay // len(route_info["stops"]), 1200))
+
+                    trip_rows_batch.append(TripUpdate(
+                        collected_at    = current_dt,
+                        trip_id         = trip_id,
+                        route_id        = route_id,
+                        direction_id    = 0,
+                        stop_id         = stop_id,
+                        stop_sequence   = seq,
+                        arrival_delay   = cumulative_delay,
+                        departure_delay = cumulative_delay + random.randint(0, 30),
+                        scheduled_arrival   = current_dt + timedelta(minutes=seq * 3),
+                        scheduled_departure = current_dt + timedelta(minutes=seq * 3, seconds=20),
+                        vehicle_id      = vehicle_id,
+                        start_date      = current_dt.strftime("%Y%m%d"),
+                    ))
+
+                # Vehicle position (at a random stop in the sequence)
+                pos_idx = min(int((current_dt.minute / 60) * len(route_info["stops"])),
+                              len(route_info["stops"]) - 1)
+                vp_rows_batch.append(VehiclePosition(
+                    collected_at    = current_dt,
+                    vehicle_id      = vehicle_id,
+                    trip_id         = trip_id,
+                    route_id        = route_id,
+                    latitude        = route_info["lats"][pos_idx] + np.random.normal(0, 0.0002),
+                    longitude       = route_info["lons"][pos_idx] + np.random.normal(0, 0.0002),
+                    bearing         = random.uniform(0, 360),
+                    speed           = np.random.exponential(8) if 6 <= hour <= 22 else 0,
+                    current_stop_id = route_info["stops"][pos_idx],
+                    current_status  = random.choice(["IN_TRANSIT_TO", "STOPPED_AT", "INCOMING_AT"]),
+                    congestion      = "STOP_AND_GO" if (7 <= hour <= 9 or 16 <= hour <= 18) else "RUNNING_SMOOTHLY",
+                ))
+
+        # Batch commit every 100 polls
+        if poll_count % 100 == 0:
+            session.add_all(trip_rows_batch)
+            session.add_all(vp_rows_batch)
+            session.commit()
+            trip_updates_total += len(trip_rows_batch)
+            vehicle_positions_total += len(vp_rows_batch)
+            trip_rows_batch = []
+            vp_rows_batch   = []
+            logger.info(f"  {current_dt.strftime('%Y-%m-%d %H:%M')} — "
+                        f"{trip_updates_total:,} trip updates, {vehicle_positions_total:,} vehicle positions")
+
+        current_dt += poll_interval
+
+    # Final commit
+    if trip_rows_batch:
+        session.add_all(trip_rows_batch)
+        session.add_all(vp_rows_batch)
+        session.commit()
+        trip_updates_total += len(trip_rows_batch)
+        vehicle_positions_total += len(vp_rows_batch)
+
+    logger.success(
+        f"\n✓ Simulation complete!\n"
+        f"  Trip updates:      {trip_updates_total:,}\n"
+        f"  Vehicle positions: {vehicle_positions_total:,}\n"
+        f"  Service alerts:    {len(alert_rows)}\n"
+        f"  Saved to:          {db_path}"
+    )
+    session.close()
+
+
+# ── Entry point ────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Generate simulated AT delay data")
+    parser.add_argument("--days",   type=int, default=21,                help="Days of history to simulate (default: 21)")
+    parser.add_argument("--output", type=str, default="data/at_delays.db", help="SQLite output path")
+    args = parser.parse_args()
+    simulate(days=args.days, db_path=args.output)
