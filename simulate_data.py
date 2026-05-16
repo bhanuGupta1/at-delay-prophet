@@ -73,3 +73,78 @@ ROUTES = {
         "peak_multiplier": 2.2,
         "rain_multiplier": 1.6,
         "lats": [-37.007, -36.998, -36.990, -36.982, -36.975, -36.991],
+        "lons": [174.782, 174.795, 174.808, 174.820, 174.835, 174.863],
+    },
+    "33": {
+        "name": "New Lynn → Britomart",
+        "stops": ["stop_5100", "stop_5101", "stop_5102", "stop_5103", "stop_5104",
+                  "stop_5105", "stop_5106"],
+        "base_delay_sec": 50,
+        "peak_multiplier": 2.6,
+        "rain_multiplier": 1.7,
+        "lats": [-36.906, -36.895, -36.883, -36.872, -36.862, -36.858, -36.852],
+        "lons": [174.686, 174.700, 174.718, 174.730, 174.745, 174.758, 174.769],
+    },
+}
+
+# ── Weather simulation (Auckland: ~13 rainy days/month) ────────────────────────
+
+def simulate_weather(dates: list[datetime]) -> dict[str, dict]:
+    """Return hourly weather dict keyed by datetime (rounded to hour)."""
+    weather = {}
+    for dt in dates:
+        hour_key = dt.replace(minute=0, second=0, microsecond=0)
+        if hour_key not in weather:
+            # Simulate Auckland weather: 13/30 chance of rain on any given day
+            day_key = dt.date()
+            is_rainy_day = random.random() < 0.43
+            precip = np.random.exponential(4.0) if is_rainy_day else 0.0
+            weather[hour_key] = {
+                "temperature_2m": np.random.normal(16, 4),   # Auckland avg ~16°C
+                "precipitation":  precip,
+                "wind_speed_10m": np.random.exponential(12),
+                "rain":           precip,
+                "is_rainy":       is_rainy_day,
+            }
+    return weather
+
+
+# ── Delay simulation ───────────────────────────────────────────────────────────
+
+def compute_delay(route_id: str, dt: datetime, weather: dict, stop_seq: int) -> int:
+    """Compute a realistic delay (seconds) for a trip at a given time."""
+    route = ROUTES[route_id]
+    base = route["base_delay_sec"]
+
+    # Time-of-day effect
+    hour = dt.hour
+    is_peak_am = 7 <= hour <= 9
+    is_peak_pm = 16 <= hour <= 18
+    is_peak    = is_peak_am or is_peak_pm
+    is_night   = hour < 6 or hour > 22
+
+    time_mult = 1.0
+    if is_peak:
+        time_mult = route["peak_multiplier"]
+    elif is_night:
+        time_mult = 0.3    # sparse traffic, buses run early sometimes
+
+    # Weather effect
+    hour_key = dt.replace(minute=0, second=0, microsecond=0)
+    w = weather.get(hour_key, {})
+    rain_mult = route["rain_multiplier"] if w.get("is_rainy", False) else 1.0
+
+    # Delay accumulates along the route
+    stop_accumulation = 1.0 + (stop_seq / len(route["stops"])) * 0.5
+
+    # Random noise (buses have inherent variance)
+    noise = np.random.normal(0, base * 0.4)
+
+    delay = int(base * time_mult * rain_mult * stop_accumulation + noise)
+
+    # Occasionally buses run early (negative delay)
+    if random.random() < 0.08:
+        delay = -random.randint(10, 60)
+
+    # Occasional severe delay (incident, broken down bus)
+    if random.random() < 0.02:
