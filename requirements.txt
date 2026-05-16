@@ -1,0 +1,35 @@
+# AT Delay Prophet — Dependencies
+# Install with: pip install -r requirements.txt
+
+# Data collection
+requests==2.31.0
+protobuf==4.25.3
+gtfs-realtime-bindings==1.0.0
+
+# Data processing
+pandas==2.2.2
+numpy==1.26.4
+SQLAlchemy==2.0.30
+
+# Weather (free, no API key)
+openmeteo-requests==1.2.0
+requests-cache==1.2.0
+retry-requests==2.0.0
+
+# Machine learning
+scikit-learn==1.4.2
+xgboost==2.0.3
+shap==0.45.1
+
+# Deep learning (Week 4)
+torch==2.3.0
+
+# Dashboard (Week 5)
+streamlit==1.35.0
+pydeck==0.9.1
+plotly==5.22.0
+
+# Utilities
+python-dotenv==1.0.1
+schedule==1.2.1
+loguru==0.7.2
