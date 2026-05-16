@@ -294,3 +294,77 @@ def compare_models():
     results = {}
     if os.path.exists(xgb_path):
         with open(xgb_path) as f:
+            results["XGBoost"] = json.load(f)
+    if os.path.exists(lstm_path):
+        with open(lstm_path) as f:
+            results["LSTM"] = json.load(f)
+
+    if not results:
+        logger.warning("No evaluation files found. Train both models first.")
+        return
+
+    print("\n" + "═" * 52)
+    print("  Model Comparison — AT Delay Prophet")
+    print("═" * 52)
+    print(f"  {'Metric':<20} {'XGBoost':>12} {'LSTM':>12}")
+    print("─" * 52)
+
+    for metric in ["MAE_seconds", "RMSE_seconds", "R2"]:
+        label = {"MAE_seconds": "MAE (seconds)", "RMSE_seconds": "RMSE (seconds)", "R2": "R²"}[metric]
+        xgb_v  = results.get("XGBoost", {}).get(metric, "—")
+        lstm_v = results.get("LSTM",    {}).get(metric, "—")
+        xgb_s  = f"{xgb_v:.1f}" if isinstance(xgb_v, float) else str(xgb_v)
+        lstm_s = f"{lstm_v:.1f}" if isinstance(lstm_v, float) else str(lstm_v)
+        print(f"  {label:<20} {xgb_s:>12} {lstm_s:>12}")
+
+    print("═" * 52)
+    print()
+    print("  Key insight:")
+    print("  XGBoost → faster to train, more explainable (SHAP),")
+    print("            best for operations teams.")
+    print("  LSTM    → captures temporal patterns across stops,")
+    print("            better for 30–60 min horizon predictions.")
+    print()
+
+    with open(COMPARE_PATH, "w") as f:
+        json.dump(results, f, indent=2)
+    logger.info(f"Comparison saved to {COMPARE_PATH}")
+
+    # Bar chart
+    if len(results) == 2:
+        fig, axes = plt.subplots(1, 3, figsize=(10, 4))
+        metrics   = ["MAE_seconds", "RMSE_seconds", "R2"]
+        labels    = ["MAE (s)", "RMSE (s)", "R²"]
+        colors    = ["#3b82f6", "#f97316"]
+        models    = list(results.keys())
+
+        for ax, metric, label in zip(axes, metrics, labels):
+            vals = [results[m].get(metric, 0) for m in models]
+            bars = ax.bar(models, vals, color=colors)
+            ax.set_title(label, fontsize=12)
+            ax.bar_label(bars, fmt="%.2f", padding=3)
+            ax.set_ylim(0, max(vals) * 1.25 if max(vals) > 0 else 1)
+
+        plt.suptitle("AT Delay Prophet — Model Comparison", fontsize=13, y=1.02)
+        plt.tight_layout()
+        plt.savefig(COMPARE_PLOT, dpi=150, bbox_inches="tight")
+        plt.close()
+        logger.info(f"Comparison chart saved to {COMPARE_PLOT}")
+
+
+# ── Entry point ────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Train the AT Delay Prophet LSTM model")
+    parser.add_argument("--db",      default="data/at_delays.db", help="SQLite database path")
+    parser.add_argument("--compare", action="store_true",         help="Compare LSTM vs XGBoost metrics")
+    args = parser.parse_args()
+
+    if args.compare:
+        compare_models()
+    else:
+        eval_results = train(db_path=args.db)
+        with open(os.path.join(MODEL_DIR, "evaluation_lstm.json"), "w") as f:
+            json.dump(eval_results, f)
+        compare_models()
