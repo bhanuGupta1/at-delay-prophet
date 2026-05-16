@@ -165,3 +165,86 @@ def fetch_weather_for_period(start_date: datetime, end_date: datetime) -> pd.Dat
         ),
         "temperature_2m":  hourly.Variables(0).ValuesAsNumpy(),
         "precipitation":   hourly.Variables(1).ValuesAsNumpy(),
+        "wind_speed_10m":  hourly.Variables(2).ValuesAsNumpy(),
+        "rain":            hourly.Variables(3).ValuesAsNumpy(),
+    })
+
+    logger.info(f"Fetched weather data: {len(weather_df)} hourly rows")
+    return weather_df
+
+
+def add_weather_features(df: pd.DataFrame, weather_df: pd.DataFrame) -> pd.DataFrame:
+    """Merge hourly weather into trip updates by rounding timestamps to the hour."""
+    if weather_df.empty:
+        return df
+
+    df = df.copy()
+    df["hour_key"] = df["collected_at"].dt.floor("h")
+    weather_df = weather_df.rename(columns={"datetime": "hour_key"})
+
+    df = df.merge(weather_df, on="hour_key", how="left")
+    df = df.drop(columns=["hour_key"])
+    return df
+
+
+# ── Route encoding ────────────────────────────────────────────────────────────
+
+def encode_routes(df: pd.DataFrame) -> pd.DataFrame:
+    """Label-encode route_id. Saves the mapping for inference use."""
+    df = df.copy()
+    route_codes = df["route_id"].astype("category")
+    df["route_id_encoded"] = route_codes.cat.codes
+
+    mapping = dict(enumerate(route_codes.cat.categories))
+    pd.Series(mapping).to_csv("data/route_id_mapping.csv", header=["route_id"])
+    logger.info(f"Encoded {len(mapping)} unique routes")
+    return df
+
+
+# ── Build full feature set ────────────────────────────────────────────────────
+
+def build_features(output_path: str = "data/features.parquet") -> pd.DataFrame:
+    df = load_trip_updates()
+
+    # Drop rows with no delay recorded
+    df = df.dropna(subset=["arrival_delay"])
+    logger.info(f"Rows with arrival_delay: {len(df):,}")
+
+    df = add_time_features(df)
+    df = add_rolling_delay_features(df)
+
+    # Weather (fetch for the full date range in the dataset)
+    start = df["collected_at"].min()
+    end   = df["collected_at"].max()
+    weather_df = fetch_weather_for_period(start, end)
+    df = add_weather_features(df, weather_df)
+
+    df = encode_routes(df)
+
+    # Final feature columns for modelling
+    feature_cols = [
+        "hour_of_day", "day_of_week", "is_weekend", "is_peak_am", "is_peak_pm",
+        "month", "rolling_delay_15m", "rolling_delay_1h", "lag_1_delay",
+        "temperature_2m", "precipitation", "wind_speed_10m", "rain",
+        "route_id_encoded", "stop_sequence",
+        "arrival_delay",   # target
+    ]
+    available = [c for c in feature_cols if c in df.columns]
+    df_out = df[available].dropna(subset=["arrival_delay", "rolling_delay_15m"])
+
+    os.makedirs(os.path.dirname(output_path) if os.path.dirname(output_path) else ".", exist_ok=True)
+    df_out.to_parquet(output_path, index=False)
+    logger.info(f"Feature matrix saved: {df_out.shape} → {output_path}")
+
+    return df_out
+
+
+# ── Entry point ───────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Build feature matrix from collected AT data")
+    parser.add_argument("--output", default="data/features.parquet",
+                        help="Output parquet path (default: data/features.parquet)")
+    args = parser.parse_args()
+    build_features(args.output)
