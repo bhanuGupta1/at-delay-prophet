@@ -220,3 +220,77 @@ def train(db_path: str = "data/at_delays.db") -> dict:
         # Validation
         model.eval()
         val_preds, val_targets = [], []
+        with torch.no_grad():
+            for xb, yb in test_dl:
+                xb = xb.to(DEVICE)
+                pred = model(xb).cpu().numpy()
+                val_preds.extend(pred)
+                val_targets.extend(yb.numpy())
+
+        val_loss = mean_absolute_error(val_targets, val_preds)
+        val_losses.append(val_loss)
+        scheduler.step()
+
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
+            torch.save(model.state_dict(), LSTM_MODEL_PATH)
+
+        if epoch % 10 == 0 or epoch == 1:
+            logger.info(f"Epoch {epoch:3d}/{EPOCHS} — train_loss: {train_loss:.2f}  val_MAE: {val_loss:.1f}s")
+
+    # Final evaluation on best checkpoint
+    model.load_state_dict(torch.load(LSTM_MODEL_PATH, map_location=DEVICE))
+    model.eval()
+    final_preds, final_targets = [], []
+    with torch.no_grad():
+        for xb, yb in test_dl:
+            xb = xb.to(DEVICE)
+            pred = model(xb).cpu().numpy()
+            final_preds.extend(pred)
+            final_targets.extend(yb.numpy())
+
+    mae  = mean_absolute_error(final_targets, final_preds)
+    rmse = np.sqrt(mean_squared_error(final_targets, final_preds))
+    r2   = r2_score(final_targets, final_preds)
+
+    eval_results = {"MAE_seconds": round(float(mae), 1), "RMSE_seconds": round(float(rmse), 1), "R2": round(float(r2), 3)}
+
+    logger.success(
+        f"\n── LSTM Evaluation ─────────────────────\n"
+        f"  MAE:  {mae:.1f}s ({mae/60:.1f} min)\n"
+        f"  RMSE: {rmse:.1f}s ({rmse/60:.1f} min)\n"
+        f"  R²:   {r2:.3f}\n"
+        f"────────────────────────────────────────"
+    )
+
+    # Save scaler + metadata
+    np.save(SCALER_PATH, {
+        "mean": scaler.mean_, "scale": scaler.scale_,
+        "features": INPUT_FEATURES, "seq_len": SEQ_LEN,
+    })
+
+    # Training curve
+    plt.figure(figsize=(9, 4))
+    plt.plot(train_losses, label="Train loss (Huber)")
+    plt.plot(val_losses, label="Val MAE (seconds)", linestyle="--")
+    plt.xlabel("Epoch")
+    plt.title("AT Delay Prophet — LSTM Training Curve")
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig(os.path.join(MODEL_DIR, "lstm_training_curve.png"), dpi=150)
+    plt.close()
+    logger.info("Training curve saved to models/lstm_training_curve.png")
+
+    return eval_results
+
+
+# ── Model comparison ───────────────────────────────────────────────────────────
+
+def compare_models():
+    """Print and save a side-by-side comparison of XGBoost vs LSTM."""
+    xgb_path  = os.path.join(MODEL_DIR, "evaluation.json")
+    lstm_path = os.path.join(MODEL_DIR, "evaluation_lstm.json")
+
+    results = {}
+    if os.path.exists(xgb_path):
+        with open(xgb_path) as f:
