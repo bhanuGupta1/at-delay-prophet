@@ -72,3 +72,77 @@ class DelaySequenceDataset(Dataset):
 
     def __getitem__(self, idx):
         return self.X[idx], self.y[idx]
+
+
+# ── Model ──────────────────────────────────────────────────────────────────────
+
+class DelayLSTM(nn.Module):
+    def __init__(self, input_size: int, hidden_size: int = HIDDEN_SIZE,
+                 num_layers: int = NUM_LAYERS, dropout: float = DROPOUT):
+        super().__init__()
+        self.lstm = nn.LSTM(
+            input_size=input_size,
+            hidden_size=hidden_size,
+            num_layers=num_layers,
+            dropout=dropout if num_layers > 1 else 0.0,
+            batch_first=True,
+        )
+        self.head = nn.Sequential(
+            nn.Linear(hidden_size, 32),
+            nn.ReLU(),
+            nn.Dropout(0.1),
+            nn.Linear(32, 1),
+        )
+
+    def forward(self, x):
+        # x: (batch, seq_len, input_size)
+        out, _ = self.lstm(x)
+        last    = out[:, -1, :]    # take the last timestep
+        return self.head(last).squeeze(-1)
+
+
+# ── Data loading & windowing ───────────────────────────────────────────────────
+
+def load_and_prepare(db_path: str = "data/at_delays.db"):
+    import sqlalchemy
+    engine = sqlalchemy.create_engine(f"sqlite:///{db_path}")
+
+    df = pd.read_sql(
+        "SELECT * FROM trip_updates WHERE arrival_delay IS NOT NULL",
+        engine, parse_dates=["collected_at"]
+    ).sort_values(["route_id", "collected_at"])
+
+    dt = df["collected_at"]
+    df["hour_of_day"]  = dt.dt.hour
+    df["is_peak_am"]   = dt.dt.hour.between(7, 9).astype(float)
+    df["is_peak_pm"]   = dt.dt.hour.between(16, 18).astype(float)
+
+    # Rolling delay as additional context
+    rolling = []
+    for _, group in df.groupby("route_id"):
+        idx = group.set_index("collected_at")["arrival_delay"]
+        rolling.append(idx.rolling("15min", min_periods=1).mean().values)
+    df["rolling_delay_15m"] = np.concatenate(rolling)
+
+    # Precipitation: zero if not present
+    if "precipitation" not in df.columns:
+        df["precipitation"] = 0.0
+
+    df = df.dropna(subset=INPUT_FEATURES)
+    logger.info(f"Loaded {len(df):,} rows for LSTM training")
+    return df
+
+
+def build_sequences(df: pd.DataFrame, scaler: StandardScaler = None):
+    """
+    Build sliding windows per route.
+    Returns (sequences, targets, fitted_scaler).
+    """
+    X_list, y_list = [], []
+
+    # Fit scaler on all data
+    values = df[INPUT_FEATURES].values.astype(np.float32)
+    if scaler is None:
+        scaler = StandardScaler()
+        values_scaled = scaler.fit_transform(values)
+    else:
