@@ -82,3 +82,86 @@ def fmt_delay(sec: float) -> str:
     return f"{m}m {s}s late" if m > 0 else f"{s}s late"
 
 
+# ── Model loading ──────────────────────────────────────────────────────────────
+
+@st.cache_resource
+def load_model_cached():
+    try:
+        import sys, os
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+        from model import load_model, load_explainer, get_feature_names_readable
+        model    = load_model()
+        explainer = load_explainer()
+        return model, explainer, get_feature_names_readable(), True
+    except Exception as e:
+        return None, None, [], False
+
+
+@st.cache_data
+def load_eval_metrics():
+    try:
+        with open("models/evaluation.json") as f:
+            return json.load(f)
+    except:
+        return None
+
+
+@st.cache_data
+def load_recent_delays(route_id: str, n: int = 200):
+    """Load the last N delay readings for a route from SQLite."""
+    try:
+        import sqlalchemy
+        engine = sqlalchemy.create_engine("sqlite:///data/at_delays.db")
+        df = pd.read_sql(
+            f"SELECT collected_at, arrival_delay FROM trip_updates "
+            f"WHERE route_id='{route_id}' AND arrival_delay IS NOT NULL "
+            f"ORDER BY collected_at DESC LIMIT {n}",
+            engine, parse_dates=["collected_at"]
+        ).sort_values("collected_at")
+        return df
+    except:
+        return pd.DataFrame()
+
+
+# ── Prediction engine ──────────────────────────────────────────────────────────
+
+def run_predictions(route_ids, hour, day_of_week, temperature, precipitation, wind_speed):
+    """Run predictions for all stops on selected routes."""
+    model, explainer, feature_names, model_ok = load_model_cached()
+
+    stop_rows = []
+    for rid in route_ids:
+        route = ROUTES[rid]
+        n_stops = len(route["stops"])
+
+        # Estimate realistic rolling delays based on time/weather
+        base_delay = 60 if (7 <= hour <= 9 or 16 <= hour <= 18) else 30
+        if precipitation > 2:
+            base_delay *= 1.8
+
+        for seq, (lat, lon, stop_id) in enumerate(zip(route["lats"], route["lons"], route["stops"])):
+            rolling_15m = base_delay * (1 + seq / n_stops * 0.4) + np.random.normal(0, 10)
+            rolling_1h  = rolling_15m * 0.9
+            lag_1       = rolling_15m + np.random.normal(0, 8)
+
+            if model_ok:
+                import xgboost as xgb, shap
+                X = pd.DataFrame([{
+                    "hour_of_day": hour, "day_of_week": day_of_week,
+                    "is_weekend": int(day_of_week >= 5),
+                    "is_peak_am": int(7 <= hour <= 9), "is_peak_pm": int(16 <= hour <= 18),
+                    "month": datetime.now().month, "stop_sequence": seq,
+                    "route_id_encoded": route["encoded"],
+                    "rolling_delay_15m": rolling_15m, "rolling_delay_1h": rolling_1h,
+                    "lag_1_delay": lag_1,
+                    "temperature_2m": temperature, "precipitation": precipitation,
+                    "wind_speed_10m": wind_speed, "rain": precipitation,
+                }])
+                pred_delay = float(model.predict(X)[0])
+                shap_vals  = explainer.shap_values(X)[0]
+            else:
+                # Fallback if model not trained yet
+                pred_delay = rolling_15m + np.random.normal(0, 15)
+                shap_vals  = None
+
+            stop_rows.append({
