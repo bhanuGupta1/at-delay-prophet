@@ -1,0 +1,12 @@
+{
+  "XGBoost": {
+    "MAE_seconds": 5.1,
+    "RMSE_seconds": 14.7,
+    "R2": 0.866
+  },
+  "LSTM": {
+    "MAE_seconds": 14.2,
+    "RMSE_seconds": 36.7,
+    "R2": 0.226
+  }
+}
