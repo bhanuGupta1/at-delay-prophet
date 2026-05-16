@@ -1,0 +1,1 @@
+["hour_of_day", "day_of_week", "is_weekend", "is_peak_am", "is_peak_pm", "month", "stop_sequence", "route_id_encoded", "rolling_delay_15m", "rolling_delay_1h", "lag_1_delay", "temperature_2m", "precipitation", "wind_speed_10m", "rain"]

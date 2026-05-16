@@ -230,3 +230,80 @@ def train(db_path: str = "data/at_delays.db") -> dict:
 
 _model_cache    = None
 _explainer_cache = None
+
+def load_model():
+    global _model_cache
+    if _model_cache is None:
+        _model_cache = xgb.XGBRegressor()
+        _model_cache.load_model(MODEL_PATH)
+    return _model_cache
+
+
+def load_explainer():
+    global _explainer_cache
+    if _explainer_cache is None:
+        model = load_model()
+        _explainer_cache = shap.TreeExplainer(model)
+    return _explainer_cache
+
+
+def predict(
+    route_id_encoded: int,
+    hour_of_day: int,
+    day_of_week: int,
+    stop_sequence: int,
+    rolling_delay_15m: float,
+    rolling_delay_1h: float,
+    lag_1_delay: float,
+    temperature_2m: float = 16.0,
+    precipitation: float  = 0.0,
+    wind_speed_10m: float = 10.0,
+    rain: float           = 0.0,
+) -> tuple[float, np.ndarray]:
+    """
+    Returns (predicted_delay_seconds, shap_values_array).
+    Used by the Streamlit dashboard for live predictions.
+    """
+    model     = load_model()
+    explainer = load_explainer()
+
+    X = pd.DataFrame([{
+        "hour_of_day":       hour_of_day,
+        "day_of_week":       day_of_week,
+        "is_weekend":        int(day_of_week >= 5),
+        "is_peak_am":        int(7 <= hour_of_day <= 9),
+        "is_peak_pm":        int(16 <= hour_of_day <= 18),
+        "month":             pd.Timestamp.now().month,
+        "stop_sequence":     stop_sequence,
+        "route_id_encoded":  route_id_encoded,
+        "rolling_delay_15m": rolling_delay_15m,
+        "rolling_delay_1h":  rolling_delay_1h,
+        "lag_1_delay":       lag_1_delay,
+        "temperature_2m":    temperature_2m,
+        "precipitation":     precipitation,
+        "wind_speed_10m":    wind_speed_10m,
+        "rain":              rain,
+    }])
+
+    pred   = float(model.predict(X)[0])
+    shap_v = explainer.shap_values(X)[0]
+    return pred, shap_v
+
+
+def get_feature_names_readable() -> list[str]:
+    return [
+        "Hour of Day", "Day of Week", "Weekend", "AM Peak",
+        "PM Peak", "Month", "Stop #", "Route",
+        "Rolling Delay 15m", "Rolling Delay 1hr", "Prev. Delay",
+        "Temperature", "Precipitation", "Wind Speed", "Rain",
+    ]
+
+
+# ── Entry point ────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Train the AT Delay Prophet XGBoost model")
+    parser.add_argument("--db", default="data/at_delays.db", help="SQLite database path")
+    args = parser.parse_args()
+    train(db_path=args.db)
