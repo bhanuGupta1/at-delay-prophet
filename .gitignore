@@ -1,0 +1,21 @@
+# Environment — never commit your API key
+.env
+
+# Data — SQLite database can be hundreds of MB
+data/at_delays.db
+data/*.db
+.weather_cache/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Debug scripts
+debug_api.py
+debug_trip.py
+build_brief.py
+
+# OS
+.DS_Store
+Thumbs.db
