@@ -146,3 +146,77 @@ def build_sequences(df: pd.DataFrame, scaler: StandardScaler = None):
         scaler = StandardScaler()
         values_scaled = scaler.fit_transform(values)
     else:
+        values_scaled = scaler.transform(values)
+
+    df_scaled = pd.DataFrame(values_scaled, columns=INPUT_FEATURES, index=df.index)
+    df_scaled["route_id"]     = df["route_id"].values
+    df_scaled["arrival_delay_raw"] = df["arrival_delay"].values   # unscaled target
+
+    for route_id, group in df_scaled.groupby("route_id"):
+        group = group.reset_index(drop=True)
+        feat_vals = group[INPUT_FEATURES].values
+
+        for i in range(SEQ_LEN, len(group)):
+            window = feat_vals[i - SEQ_LEN:i]
+            target = group["arrival_delay_raw"].iloc[i]
+
+            # Skip extreme outliers
+            if abs(target) > 1800:
+                continue
+
+            X_list.append(window)
+            y_list.append(target)
+
+    X = np.array(X_list, dtype=np.float32)
+    y = np.array(y_list, dtype=np.float32)
+    logger.info(f"Built {len(y):,} sequences of length {SEQ_LEN}")
+    return X, y, scaler
+
+
+# ── Training ───────────────────────────────────────────────────────────────────
+
+def train(db_path: str = "data/at_delays.db") -> dict:
+    os.makedirs(MODEL_DIR, exist_ok=True)
+    logger.info(f"Training on: {DEVICE}")
+
+    df     = load_and_prepare(db_path)
+    X, y, scaler = build_sequences(df)
+
+    # Chronological 80/20 split
+    split  = int(len(X) * 0.8)
+    X_train, X_test = X[:split], X[split:]
+    y_train, y_test = y[:split], y[split:]
+
+    train_ds = DelaySequenceDataset(X_train, y_train)
+    test_ds  = DelaySequenceDataset(X_test,  y_test)
+    train_dl = DataLoader(train_ds, batch_size=BATCH_SIZE, shuffle=True,  num_workers=0)
+    test_dl  = DataLoader(test_ds,  batch_size=BATCH_SIZE, shuffle=False, num_workers=0)
+
+    model     = DelayLSTM(input_size=len(INPUT_FEATURES)).to(DEVICE)
+    optimizer = torch.optim.Adam(model.parameters(), lr=LR, weight_decay=1e-5)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=EPOCHS)
+    criterion = nn.HuberLoss(delta=60.0)   # robust to outlier delays
+
+    train_losses, val_losses = [], []
+    best_val_loss = float("inf")
+
+    for epoch in range(1, EPOCHS + 1):
+        # Training
+        model.train()
+        batch_losses = []
+        for xb, yb in train_dl:
+            xb, yb = xb.to(DEVICE), yb.to(DEVICE)
+            optimizer.zero_grad()
+            pred = model(xb)
+            loss = criterion(pred, yb)
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            optimizer.step()
+            batch_losses.append(loss.item())
+
+        train_loss = np.mean(batch_losses)
+        train_losses.append(train_loss)
+
+        # Validation
+        model.eval()
+        val_preds, val_targets = [], []
