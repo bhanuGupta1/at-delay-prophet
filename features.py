@@ -81,3 +81,87 @@ def add_time_features(df: pd.DataFrame) -> pd.DataFrame:
     df["month"]        = dt.dt.month
 
     # Auckland peak hours: AM 7-9, PM 16-18
+    df["is_peak_am"]   = dt.dt.hour.between(7, 9).astype(int)
+    df["is_peak_pm"]   = dt.dt.hour.between(16, 18).astype(int)
+    df["is_peak"]      = ((df["is_peak_am"] == 1) | (df["is_peak_pm"] == 1)).astype(int)
+
+    return df
+
+
+# ── Rolling delay features ────────────────────────────────────────────────────
+
+def add_rolling_delay_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    For each row, compute the rolling mean arrival delay for that route
+    over the preceding 15 minutes and 1 hour.
+
+    This is the most predictive single feature for short-horizon delay forecasting.
+    """
+    df = df.copy().sort_values("collected_at")
+
+    def rolling_mean(group: pd.DataFrame, window_minutes: int) -> pd.Series:
+        window = f"{window_minutes}min"
+        return (
+            group.set_index("collected_at")["arrival_delay"]
+            .rolling(window, min_periods=1)
+            .mean()
+            .reset_index(drop=True)
+        )
+
+    logger.info("Computing rolling delay features (this may take a minute)...")
+
+    results_15m = []
+    results_1h  = []
+
+    for route_id, group in df.groupby("route_id"):
+        results_15m.append(rolling_mean(group, 15))
+        results_1h.append(rolling_mean(group, 60))
+
+    df["rolling_delay_15m"] = pd.concat(results_15m).values
+    df["rolling_delay_1h"]  = pd.concat(results_1h).values
+
+    # Lag feature: previous poll's delay for same route + stop
+    df = df.sort_values(["route_id", "stop_id", "collected_at"])
+    df["lag_1_delay"] = df.groupby(["route_id", "stop_id"])["arrival_delay"].shift(1)
+
+    return df
+
+
+# ── Weather features ──────────────────────────────────────────────────────────
+
+def fetch_weather_for_period(start_date: datetime, end_date: datetime) -> pd.DataFrame:
+    """
+    Fetch hourly historical weather for Auckland from Open-Meteo (free, no key).
+    Returns a DataFrame indexed by hour with temperature, precipitation, wind, rain.
+    """
+    if not WEATHER_AVAILABLE:
+        logger.warning("Skipping weather features (packages not installed)")
+        return pd.DataFrame()
+
+    cache_session = requests_cache.CachedSession(".weather_cache", expire_after=3600)
+    retry_session = retry(cache_session, retries=5, backoff_factor=0.2)
+    openmeteo = openmeteo_requests.Client(session=retry_session)
+
+    url = "https://archive-api.open-meteo.com/v1/archive"
+    params = {
+        "latitude":  AUCKLAND_LAT,
+        "longitude": AUCKLAND_LON,
+        "start_date": start_date.strftime("%Y-%m-%d"),
+        "end_date":   end_date.strftime("%Y-%m-%d"),
+        "hourly": ["temperature_2m", "precipitation", "wind_speed_10m", "rain"],
+        "timezone": "Pacific/Auckland",
+    }
+
+    responses = openmeteo.weather_api(url, params=params)
+    response = responses[0]
+    hourly = response.Hourly()
+
+    weather_df = pd.DataFrame({
+        "datetime":       pd.date_range(
+            start=pd.to_datetime(hourly.Time(), unit="s"),
+            end=pd.to_datetime(hourly.TimeEnd(), unit="s"),
+            freq=pd.Timedelta(seconds=hourly.Interval()),
+            inclusive="left",
+        ),
+        "temperature_2m":  hourly.Variables(0).ValuesAsNumpy(),
+        "precipitation":   hourly.Variables(1).ValuesAsNumpy(),
