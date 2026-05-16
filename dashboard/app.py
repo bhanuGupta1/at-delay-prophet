@@ -332,3 +332,87 @@ with map_col:
         tooltip={
             "text": "Route {route_id}\nStop {stop_id}\nPredicted: {label}"
         },
+        map_style="mapbox://styles/mapbox/dark-v10",
+    )
+    st.pydeck_chart(deck, use_container_width=True)
+
+with chart_col:
+    st.subheader("SHAP — why is this bus late?")
+
+    # Show SHAP waterfall for the most-delayed stop
+    worst_stop = pred_df.loc[pred_df["delay_sec"].idxmax()]
+    _, explainer, feature_names, model_ok = load_model_cached()
+
+    if model_ok and worst_stop["shap_vals"] is not None:
+        shap_vals = worst_stop["shap_vals"]
+        top_n = 8
+        sorted_idx = np.argsort(np.abs(shap_vals))[::-1][:top_n]
+
+        fig = go.Figure(go.Waterfall(
+            orientation = "h",
+            measure     = ["relative"] * top_n + ["total"],
+            y           = [feature_names[i] for i in sorted_idx] + ["Predicted delay"],
+            x           = [shap_vals[i] for i in sorted_idx] + [float(worst_stop["delay_sec"])],
+            connector   = {"line": {"color": "rgb(63, 63, 63)"}},
+            increasing  = {"marker": {"color": "#ef4444"}},
+            decreasing  = {"marker": {"color": "#22c55e"}},
+            totals      = {"marker": {"color": "#3b82f6"}},
+        ))
+        fig.update_layout(
+            title=f"Why is Route {worst_stop['route_id']} stop {int(worst_stop['stop_seq'])+1} delayed?",
+            xaxis_title="Delay contribution (seconds)",
+            height=380,
+            margin=dict(l=10, r=10, t=40, b=10),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font=dict(color="white"),
+        )
+        st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.info(
+            "Train the model to see SHAP explanations:\n\n"
+            "```\npython simulate_data.py\npython model.py\n```"
+        )
+        # Show feature importance placeholder
+        st.bar_chart(pd.DataFrame({
+            "Feature": ["Rolling delay 15m", "AM/PM Peak", "Route", "Rain", "Stop sequence"],
+            "Importance": [0.42, 0.21, 0.15, 0.13, 0.09],
+        }).set_index("Feature"))
+
+st.divider()
+
+# ── Delay trend per route ──────────────────────────────────────────────────────
+
+st.subheader("Recent delay trend")
+trend_cols = st.columns(min(len(selected_routes), 3))
+
+for i, rid in enumerate(selected_routes):
+    with trend_cols[i % 3]:
+        recent = load_recent_delays(rid)
+        if not recent.empty:
+            fig = px.line(
+                recent, x="collected_at", y="arrival_delay",
+                title=ROUTES[rid]["name"],
+                labels={"arrival_delay": "Delay (s)", "collected_at": ""},
+                color_discrete_sequence=["#3b82f6"],
+            )
+            fig.add_hline(y=0, line_dash="dash", line_color="#6b7280")
+            fig.update_layout(
+                height=200, margin=dict(l=0, r=0, t=30, b=0),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                font=dict(color="white"),
+                showlegend=False,
+            )
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            st.caption(f"No data yet for Route {rid}.")
+            st.info("Run `python simulate_data.py` to generate data.")
+
+# ── Footer ─────────────────────────────────────────────────────────────────────
+
+st.divider()
+st.caption(
+    "AT Delay Prophet · XGBoost + SHAP · Data: AT GTFS-RT API / Open-Meteo · "
+    "Addresses gaps identified in the NZ Auditor-General's May 2025 report on AT disruption management."
+)
